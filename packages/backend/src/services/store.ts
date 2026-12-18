@@ -18,9 +18,14 @@ export class InMemoryEmailStore {
     // Clean initial state: populated exclusively via real mail accounts, incoming sync, or user actions.
   }
 
-  public getConversations(categoryFilter?: string, includeArchived = false): Conversation[] {
+  public getConversations(
+    categoryFilter?: string,
+    includeArchived: boolean | 'only' = false
+  ): Conversation[] {
     let list = Array.from(this.conversations.values());
-    if (!includeArchived) {
+    if (includeArchived === 'only') {
+      list = list.filter((c) => c.isArchived);
+    } else if (!includeArchived) {
       list = list.filter((c) => !c.isArchived);
     }
     if (categoryFilter && categoryFilter !== 'all') {
@@ -43,6 +48,10 @@ export class InMemoryEmailStore {
 
   public getAccounts(): AccountSyncStatus[] {
     return Array.from(this.accounts.values());
+  }
+
+  public getAccountById(id: string): AccountSyncStatus | undefined {
+    return this.accounts.get(id);
   }
 
   public addAccount(account: AccountSyncStatus): void {

@@ -4,10 +4,15 @@
   "description": "Vibery - Chat-first email messenger over Gmail & Yandex",
   "private": true,
   "workspaces": [
-    "packages/*"
+    "packages/shared",
+    "packages/backend",
+    "packages/client"
   ],
   "scripts": {
+    "dev": "npm run build && node packages/backend/dist/server.js",
+    "start": "node packages/backend/dist/server.js",
     "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "server": "npm run dev --workspace=@vibery/backend",
     "client": "npm run dev --workspace=@vibery/client",

@@ -35,6 +35,14 @@ export class RealtimeHub {
     reply.raw.setHeader('X-Accel-Buffering', 'no'); // Disable buffering on Nginx/reverse proxies
     reply.raw.flushHeaders?.();
 
+    const existing = this.clients.get(id);
+    if (existing) {
+      try {
+        existing.reply.raw.end();
+      } catch {}
+      this.clients.delete(id);
+    }
+
     const client: RealtimeClient = {
       id,
       reply,
@@ -50,7 +58,9 @@ export class RealtimeHub {
     });
 
     const cleanup = () => {
-      this.clients.delete(id);
+      if (this.clients.get(id) === client) {
+        this.clients.delete(id);
+      }
     };
 
     reply.raw.once('close', cleanup);

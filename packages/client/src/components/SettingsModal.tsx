@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AccountSyncStatus, TelemetryStats } from '../types';
 import { addAccount, deleteAccount } from '../api';
 
@@ -10,6 +10,17 @@ interface SettingsModalProps {
   onAccountsUpdated?: () => void;
 }
 
+const readBoolPref = (key: string, defaultVal: boolean): boolean => {
+  if (typeof window === 'undefined') return defaultVal;
+  try {
+    const val = localStorage.getItem(key);
+    if (val === null) return defaultVal;
+    return val === 'true';
+  } catch {
+    return defaultVal;
+  }
+};
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
@@ -17,9 +28,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   telemetry,
   onAccountsUpdated,
 }) => {
-  const [stripFooters, setStripFooters] = useState(true);
-  const [crossSubjectThreads, setCrossSubjectThreads] = useState(true);
-  const [zeroKnowledge, setZeroKnowledge] = useState(true);
+  const [stripFooters, setStripFooters] = useState(() => readBoolPref('threads_pref_strip_footers', true));
+  const [crossSubjectThreads, setCrossSubjectThreads] = useState(() => readBoolPref('threads_pref_cross_subject', true));
+  const [zeroKnowledge, setZeroKnowledge] = useState(() => readBoolPref('threads_pref_zero_knowledge', true));
 
   // Connect new account form state
   const [isAdding, setIsAdding] = useState(false);
@@ -30,6 +41,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [addError, setAddError] = useState('');
   const [addSuccess, setAddSuccess] = useState('');
+  const successTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('threads_pref_strip_footers', String(stripFooters));
+      localStorage.setItem('threads_pref_cross_subject', String(crossSubjectThreads));
+      localStorage.setItem('threads_pref_zero_knowledge', String(zeroKnowledge));
+    } catch {}
+  }, [stripFooters, crossSubjectThreads, zeroKnowledge]);
+
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleEmailChange = (val: string) => {
     setNewEmail(val);
@@ -45,7 +73,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newEmail.trim() || !newEmail.includes('@')) {
+    if (!newEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim())) {
       setAddError('Укажите корректный email адрес');
       return;
     }
@@ -64,7 +92,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setAddSuccess(`Ящик ${newEmail.trim()} успешно подключен!`);
       setNewEmail('');
       setNewPassword('');
-      setTimeout(() => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+      successTimerRef.current = window.setTimeout(() => {
         setIsAdding(false);
         setAddSuccess('');
         onAccountsUpdated?.();
@@ -84,7 +115,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-[#121216] border border-white/[0.08] rounded-2xl w-full max-w-lg p-5 md:p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.06] pb-3.5">
@@ -93,6 +131,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <p className="text-xs text-[#71717A] mt-0.5">Управление подключенными ящиками и чтением</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="text-[#71717A] hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
           >

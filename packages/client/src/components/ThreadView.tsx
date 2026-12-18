@@ -7,16 +7,38 @@ interface ThreadViewProps {
   onSendMessage: (text: string) => void;
   onArchiveConversation: (convId: string) => void;
   onMarkAsRead: (convId: string) => void;
+  onOpenShortcuts?: () => void;
+  replyInputRef?: React.RefObject<HTMLTextAreaElement | null>;
   onBack?: () => void;
   isMobile?: boolean;
 }
 
-export const ThreadView: React.FC<ThreadViewProps> = ({
+const formatFileSize = (sizeBytes: number): string => {
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const isSafeDownloadUrl = (rawUrl: string): string | null => {
+  try {
+    const parsed = new URL(rawUrl.trim(), window.location.origin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
+export const ThreadView: React.FC<ThreadViewProps> = React.memo(({
   conversation,
   messages,
   onSendMessage,
   onArchiveConversation,
   onMarkAsRead,
+  onOpenShortcuts,
+  replyInputRef,
   onBack,
   isMobile = false,
 }) => {
@@ -26,9 +48,19 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Reset composer draft and expanded quote state on conversation change to prevent accidental cross-recipient draft leaks
+  useEffect(() => {
+    setInputText('');
+    setAttachedName(null);
+    setExpandedQuotes({});
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }, [conversation?.id]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages.length, conversation?.id]);
 
   if (!conversation) {
     return (
@@ -40,9 +72,29 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
         <p className="text-xs text-[#71717A] mt-1 max-w-xs">
           Все цепочки писем сгруппированы по собеседникам и очищены от канцелярии
         </p>
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="mt-5 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-xs text-[#A1A1AA] hover:text-white transition"
+          >
+            <i className="ph-bold ph-keyboard text-sm"></i>
+            <span>Горячие клавиши</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-[#1A1A20] border border-white/10 font-mono text-[10px] text-[#EDEDED]">
+              ?
+            </kbd>
+          </button>
+        )}
       </main>
     );
   }
+
+  const clearAttachment = () => {
+    setAttachedName(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
 
   const handleSend = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -52,7 +104,7 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
       : inputText.trim();
     onSendMessage(textToSend);
     setInputText('');
-    setAttachedName(null);
+    clearAttachment();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -67,19 +119,25 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
   };
 
   const handleDownload = (filename: string, downloadUrl?: string) => {
+    const safeFilename = filename.replace(/[/\\:*?"<>|\0]/g, '_') || 'attachment.txt';
     if (downloadUrl) {
-      const trimmed = downloadUrl.trim().toLowerCase();
-      if (trimmed.startsWith('javascript:') || trimmed.startsWith('data:') || trimmed.startsWith('vbscript:')) {
-        console.warn('[Security] Blocked dangerous download URL scheme:', downloadUrl);
+      const safeUrl = isSafeDownloadUrl(downloadUrl);
+      if (!safeUrl) {
+        console.warn('[Security] Blocked unsafe download URL');
         return;
       }
-      window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+      const a = document.createElement('a');
+      a.href = safeUrl;
+      a.download = safeFilename;
+      a.rel = 'noopener noreferrer';
+      a.target = '_blank';
+      a.click();
     } else {
-      const blob = new Blob([`Содержимое файла: ${filename}`], { type: 'text/plain' });
+      const blob = new Blob([`Содержимое файла: ${safeFilename}`], { type: 'text/plain' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename;
+      a.download = safeFilename;
       a.click();
       URL.revokeObjectURL(url);
     }
@@ -97,6 +155,7 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
           {/* Back button (Mobile) */}
           {isMobile && onBack && (
             <button
+              type="button"
               onClick={onBack}
               className="w-9 h-9 -ml-1.5 text-[#A1A1AA] hover:text-white active:bg-white/10 rounded-xl transition flex items-center justify-center flex-shrink-0"
               title="Назад к списку"
@@ -104,7 +163,6 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
               <i className="ph-bold ph-caret-left text-xl"></i>
             </button>
           )}
-
 
           {/* Contact Details */}
           <div className="min-w-0">
@@ -127,16 +185,18 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
         {/* Quiet Actions */}
         <div className="flex items-center gap-1 text-[#8E8E93] flex-shrink-0">
           <button
+            type="button"
             onClick={() => onArchiveConversation(conversation.id)}
             className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition"
-            title="В архив"
+            title={conversation.isArchived ? 'Вернуть из архива (E)' : 'В архив (E)'}
           >
-            <i className="ph-bold ph-archive-box text-base"></i>
+            <i className={conversation.isArchived ? 'ph-bold ph-tray-arrow-up text-base' : 'ph-bold ph-archive-box text-base'}></i>
           </button>
           <button
+            type="button"
             onClick={() => onMarkAsRead(conversation.id)}
             className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition"
-            title="Отметить прочитанным"
+            title="Отметить прочитанным (U)"
           >
             <i className="ph-bold ph-envelope-open text-base"></i>
           </button>
@@ -167,11 +227,10 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
             });
 
             return (
-              <article key={msg.id} className="space-y-2 group">
+              <article key={msg.id} className="space-y-2 group select-text">
                 {/* Message Header */}
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {/* Small avatar or monogram */}
                     <div className="w-6 h-6 rounded-full bg-[#18181C] text-[#D1D1D6] font-medium text-[11px] flex items-center justify-center border border-white/5 flex-shrink-0">
                       {isOutgoing ? 'Вы' : msg.sender.name.charAt(0)}
                     </div>
@@ -181,6 +240,12 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
                     <span className="text-[10px] font-mono text-[#71717A] bg-white/[0.03] px-1.5 py-0.5 rounded">
                       {msg.provider}
                     </span>
+                    {msg.status === 'pending' && (
+                      <span className="text-[10px] font-mono text-[#71717A]">Отправка...</span>
+                    )}
+                    {msg.status === 'failed' && (
+                      <span className="text-[10px] font-mono text-red-400">Ошибка отправки</span>
+                    )}
                   </div>
 
                   <span className="text-[11px] font-mono text-[#71717A] flex-shrink-0">
@@ -188,7 +253,7 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
                   </span>
                 </div>
 
-                {/* Message Content: Editorial typography, no rounded white bubbles */}
+                {/* Message Content */}
                 <div
                   className={`text-[14px] leading-relaxed transition-colors ${
                     isOutgoing
@@ -215,13 +280,14 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
                                 {att.filename}
                               </div>
                               <div className="text-[11px] font-mono text-[#71717A]">
-                                {(att.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                                {formatFileSize(att.sizeBytes)}
                               </div>
                             </div>
                           </div>
 
                           <button
-                            onClick={() => handleDownload(att.filename, (att as any).downloadUrl)}
+                            type="button"
+                            onClick={() => handleDownload(att.filename, att.downloadUrl)}
                             className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-white transition text-xs font-mono flex items-center gap-1.5 flex-shrink-0"
                           >
                             <i className="ph-bold ph-download-simple"></i>
@@ -232,10 +298,11 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
                     </div>
                   )}
 
-                  {/* Collapsible Quote / Full Original Header */}
+                  {/* Collapsible Quote */}
                   {msg.collapsedQuote && (
                     <div className="mt-3">
                       <button
+                        type="button"
                         onClick={() => toggleQuote(msg.id)}
                         className="text-[11px] font-mono text-[#71717A] hover:text-[#A1A1AA] flex items-center gap-1.5 transition"
                       >
@@ -267,6 +334,7 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
               <span className="text-[11px] text-[#71717A] font-mono flex-shrink-0">Быстрый ответ:</span>
               {latestQuickReplies.map((reply, idx) => (
                 <button
+                  type="button"
                   key={idx}
                   onClick={() => onSendMessage(reply)}
                   className="px-3 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-xs text-[#A1A1AA] hover:text-white transition whitespace-nowrap flex-shrink-0"
@@ -281,10 +349,11 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
           <form onSubmit={handleSend} className="relative flex items-center gap-2">
             <div className="flex-1 bg-[#141418] border border-white/[0.08] focus-within:border-white/20 rounded-xl px-3.5 py-2 flex items-center gap-2.5 transition">
               <textarea
+                ref={replyInputRef}
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Написать ответ... (Enter для отправки)"
+                placeholder="Написать ответ... (R — фокус, Enter — отправить)"
                 rows={1}
                 className="flex-1 bg-transparent text-sm text-white placeholder-[#71717A] focus:outline-none resize-none leading-relaxed"
               />
@@ -315,7 +384,7 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
                 <span className="truncate max-w-[200px]">{attachedName}</span>
                 <button
                   type="button"
-                  onClick={() => setAttachedName(null)}
+                  onClick={clearAttachment}
                   className="hover:text-red-400 ml-1"
                 >
                   <i className="ph-bold ph-x text-xs"></i>
@@ -336,4 +405,4 @@ export const ThreadView: React.FC<ThreadViewProps> = ({
       </div>
     </main>
   );
-};
+});

@@ -25,8 +25,32 @@ export interface OutboxTask {
  * ensuring messages are never lost during intermittent network faults.
  */
 export class OutboxManager {
+  private static readonly MAX_QUEUE_SIZE = 500;
   private queue: Map<string, OutboxTask> = new Map();
   private isProcessing = false;
+
+  private pruneQueue(): void {
+    while (this.queue.size >= OutboxManager.MAX_QUEUE_SIZE) {
+      let evicted = false;
+      for (const [key, item] of this.queue.entries()) {
+        if (item.status === 'sent' || item.status === 'failed') {
+          this.queue.delete(key);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) {
+        const oldestKey = this.queue.keys().next().value;
+        if (!oldestKey) break;
+        this.queue.delete(oldestKey);
+      }
+    }
+  }
+
+  private toPublicTask(task: OutboxTask): Omit<OutboxTask, 'textBody'> {
+    const { textBody: _redacted, ...safeTask } = task;
+    return safeTask;
+  }
 
   /**
    * Enqueues an outgoing email to be dispatched
@@ -39,6 +63,7 @@ export class OutboxManager {
     subject: string;
     textBody: string;
   }): OutboxTask {
+    this.pruneQueue();
     const id = `out_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const task: OutboxTask = {
       ...taskData,
@@ -52,8 +77,8 @@ export class OutboxManager {
 
     this.queue.set(id, task);
 
-    // Notify clients that task is queued
-    realtimeHub.broadcast('outbox_updated', { task });
+    // Notify clients that task is queued without broadcasting raw body payload
+    realtimeHub.broadcast('outbox_updated', { task: this.toPublicTask(task) });
 
     // Trigger processing
     this.processQueue();
@@ -68,13 +93,13 @@ export class OutboxManager {
     this.isProcessing = true;
 
     try {
-      for (const [id, task] of this.queue.entries()) {
+      for (const [, task] of this.queue.entries()) {
         if (task.status !== 'queued' && task.status !== 'failed') continue;
         if (task.retryCount >= task.maxRetries) continue;
 
         task.status = 'sending';
         task.updatedAt = Date.now();
-        realtimeHub.broadcast('outbox_updated', { task });
+        realtimeHub.broadcast('outbox_updated', { task: this.toPublicTask(task) });
 
         try {
           if (task.provider === 'gmail') {
@@ -96,14 +121,15 @@ export class OutboxManager {
           }
 
           task.status = 'sent';
+          task.textBody = ''; // Clear sensitive email body from memory after dispatch
           task.updatedAt = Date.now();
-          realtimeHub.broadcast('outbox_updated', { task });
+          realtimeHub.broadcast('outbox_updated', { task: this.toPublicTask(task) });
         } catch (err: any) {
           task.retryCount++;
           task.status = task.retryCount >= task.maxRetries ? 'failed' : 'queued';
           task.error = err.message || 'Transmission error';
           task.updatedAt = Date.now();
-          realtimeHub.broadcast('outbox_updated', { task });
+          realtimeHub.broadcast('outbox_updated', { task: this.toPublicTask(task) });
         }
       }
     } finally {
@@ -115,10 +141,10 @@ export class OutboxManager {
     return this.queue.get(id);
   }
 
-  public listTasks(status?: OutboxTask['status']): OutboxTask[] {
+  public listTasks(status?: OutboxTask['status']): Array<Omit<OutboxTask, 'textBody'>> {
     const all = Array.from(this.queue.values());
-    if (status) return all.filter((t) => t.status === status);
-    return all;
+    const filtered = status ? all.filter((t) => t.status === status) : all;
+    return filtered.map((t) => this.toPublicTask(t));
   }
 }
 

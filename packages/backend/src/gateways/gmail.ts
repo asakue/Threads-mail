@@ -30,16 +30,32 @@ export class GmailGateway {
   private redirectUri: string;
   private pendingStates: Map<string, number> = new Map(); // CSRF state token store with TTL
 
+  private static readonly MAX_PENDING_STATES = 1000;
+
   constructor() {
     this.clientId = process.env.GOOGLE_CLIENT_ID || 'mock-google-client-id';
     this.clientSecret = process.env.GOOGLE_CLIENT_SECRET || 'mock-google-client-secret';
-    this.redirectUri = process.env.GOOGLE_REDIRECT_URI || 'http://localhost:3001/api/auth/google/callback';
+    this.redirectUri = process.env.GOOGLE_REDIRECT_URI || 'http://localhost:3000/api/auth/google/callback';
+  }
+
+  private pruneExpiredStates(now = Date.now()): void {
+    for (const [key, expiresAt] of this.pendingStates.entries()) {
+      if (now > expiresAt) {
+        this.pendingStates.delete(key);
+      }
+    }
+    while (this.pendingStates.size >= GmailGateway.MAX_PENDING_STATES) {
+      const oldestKey = this.pendingStates.keys().next().value;
+      if (!oldestKey) break;
+      this.pendingStates.delete(oldestKey);
+    }
   }
 
   /**
    * Generates Google OAuth2 consent URL with offline access and state parameter for CSRF defense
    */
   public generateAuthUrl(state?: string): { url: string; state: string } {
+    this.pruneExpiredStates();
     const randomState = state || crypto.randomBytes(24).toString('hex');
     // Store with 10 minute expiry
     this.pendingStates.set(randomState, Date.now() + 10 * 60 * 1000);

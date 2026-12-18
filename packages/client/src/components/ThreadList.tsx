@@ -1,54 +1,103 @@
-import React, { useState } from 'react';
-import { Conversation } from '../types';
+import React, { useMemo } from 'react';
+import { Conversation, MailFolder } from '../types';
 
 interface ThreadListProps {
   conversations: Conversation[];
   activeConversationId: string | null;
+  activeFolder: MailFolder;
+  searchQuery: string;
+  onChangeFolder: (folder: MailFolder) => void;
+  onSearchChange: (query: string) => void;
   onSelectConversation: (conv: Conversation) => void;
   onOpenCompose: () => void;
   onOpenSettings: () => void;
+  onOpenShortcuts: () => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
   isMobile?: boolean;
 }
 
-export const ThreadList: React.FC<ThreadListProps> = ({
+const FOLDER_TABS: Array<{ id: MailFolder; label: string; shortcut: string }> = [
+  { id: 'all', label: 'Все', shortcut: '1' },
+  { id: 'unread', label: 'Непрочит.', shortcut: '2' },
+  { id: 'archived', label: 'Архив', shortcut: '3' },
+];
+
+const formatRelativeTime = (timestamp: number): string => {
+  const diffHours = (Date.now() - timestamp) / (1000 * 60 * 60);
+  if (diffHours < 24) {
+    return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (diffHours < 48) {
+    return 'Вчера';
+  }
+  return new Date(timestamp).toLocaleDateString([], { day: 'numeric', month: 'short' });
+};
+
+export const ThreadList: React.FC<ThreadListProps> = React.memo(({
   conversations,
   activeConversationId,
+  activeFolder,
+  searchQuery,
+  onChangeFolder,
+  onSearchChange,
   onSelectConversation,
   onOpenCompose,
   onOpenSettings,
+  onOpenShortcuts,
+  searchInputRef,
   isCollapsed = false,
   onToggleCollapse,
   isMobile = false,
 }) => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'unread'>('all');
+  const unreadCount = useMemo(
+    () => conversations.reduce((acc, c) => acc + c.unreadCount, 0),
+    [conversations]
+  );
 
-  const unreadCount = conversations.reduce((acc, c) => acc + c.unreadCount, 0);
-
-  const filtered = conversations.filter((c) => {
-    if (filterMode === 'unread' && c.unreadCount === 0) return false;
-    if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (
-      c.contact.displayName.toLowerCase().includes(q) ||
-      c.contact.primaryEmail.toLowerCase().includes(q) ||
-      c.subjectContext.toLowerCase().includes(q) ||
-      c.lastMessageSnippet.toLowerCase().includes(q)
-    );
-  });
-
-  const formatRelativeTime = (timestamp: number) => {
-    const diffHours = (Date.now() - timestamp) / (1000 * 60 * 60);
-    if (diffHours < 24) {
-      return new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const emptyStateCopy = useMemo(() => {
+    if (searchQuery.trim()) {
+      return {
+        title: 'Ничего не найдено',
+        subtitle: 'Попробуйте изменить поисковый запрос',
+        showCompose: false,
+      };
     }
-    if (diffHours < 48) {
-      return 'Вчера';
+    if (activeFolder === 'archived') {
+      return {
+        title: 'Архив пуст',
+        subtitle: 'Архивированные диалоги (E) будут храниться здесь',
+        showCompose: false,
+      };
     }
-    return new Date(timestamp).toLocaleDateString([], { day: 'numeric', month: 'short' });
-  };
+    if (activeFolder === 'unread') {
+      return {
+        title: 'Все прочитано',
+        subtitle: 'Нет непрочитанных диалогов',
+        showCompose: false,
+      };
+    }
+    if (activeFolder === 'human') {
+      return {
+        title: 'Нет личных диалогов',
+        subtitle: 'Нажмите C, чтобы начать новую переписку',
+        showCompose: true,
+      };
+    }
+    if (activeFolder === 'service') {
+      return {
+        title: 'Нет уведомлений сервисов',
+        subtitle: 'Письма от ботов и сервисов появятся здесь',
+        showCompose: false,
+      };
+    }
+    return {
+      title: 'Почтовый ящик пуст',
+      subtitle: 'Здесь будут появляться ваши диалоги и письма',
+      showCompose: true,
+    };
+  }, [searchQuery, activeFolder]);
 
   // ================= MOBILE VIEW (EDGE-TO-EDGE, RESPONSIVE W-FULL) =================
   if (isMobile) {
@@ -59,7 +108,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <h1 className="text-lg font-bold text-white tracking-tight">Threads</h1>
-              {unreadCount > 0 && (
+              {unreadCount > 0 && activeFolder !== 'archived' && (
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-white font-medium">
                   {unreadCount} {unreadCount === 1 ? 'новое' : 'новых'}
                 </span>
@@ -68,16 +117,26 @@ export const ThreadList: React.FC<ThreadListProps> = ({
 
             <div className="flex items-center gap-1.5 text-[#8E8E93]">
               <button
+                type="button"
+                onClick={onOpenShortcuts}
+                className="w-9 h-9 rounded-xl hover:text-white bg-white/[0.04] active:bg-white/10 transition flex items-center justify-center"
+                title="Горячие клавиши (?)"
+              >
+                <i className="ph-bold ph-keyboard text-lg"></i>
+              </button>
+              <button
+                type="button"
                 onClick={onOpenCompose}
                 className="w-9 h-9 rounded-xl hover:text-white bg-white/[0.04] active:bg-white/10 transition flex items-center justify-center"
-                title="Новое письмо"
+                title="Новое письмо (C)"
               >
                 <i className="ph-bold ph-note-pencil text-lg"></i>
               </button>
               <button
+                type="button"
                 onClick={onOpenSettings}
                 className="w-9 h-9 rounded-xl hover:text-white bg-white/[0.04] active:bg-white/10 transition flex items-center justify-center"
-                title="Настройки почты"
+                title="Настройки почты (,)"
               >
                 <i className="ph-bold ph-gear-six text-lg"></i>
               </button>
@@ -88,15 +147,17 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           <div className="relative w-full">
             <i className="ph-bold ph-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-sm text-[#71717A]"></i>
             <input
+              ref={searchInputRef}
               type="text"
               placeholder="Поиск диалогов..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => onSearchChange(e.target.value)}
               className="w-full bg-[#16161A] text-sm text-white placeholder-[#71717A] rounded-xl pl-9 pr-8 py-2.5 border border-white/[0.06] focus:border-white/20 focus:outline-none transition"
             />
             {searchQuery && (
               <button
-                onClick={() => setSearchQuery('')}
+                type="button"
+                onClick={() => onSearchChange('')}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#71717A] hover:text-white"
               >
                 <i className="ph-bold ph-x"></i>
@@ -104,51 +165,42 @@ export const ThreadList: React.FC<ThreadListProps> = ({
             )}
           </div>
 
-          {/* Filter Tabs (100% width) */}
+          {/* Folder Tabs (100% width) */}
           <div className="flex items-center gap-1 p-0.5 rounded-xl bg-[#16161A] border border-white/[0.04] text-xs w-full">
-            <button
-              onClick={() => setFilterMode('all')}
-              className={`flex-1 py-1.5 rounded-lg text-center transition font-medium ${
-                filterMode === 'all'
-                  ? 'bg-white/10 text-white shadow-sm'
-                  : 'text-[#8E8E93] hover:text-white'
-              }`}
-            >
-              Все
-            </button>
-            <button
-              onClick={() => setFilterMode('unread')}
-              className={`flex-1 py-1.5 rounded-lg text-center transition font-medium flex items-center justify-center gap-1.5 ${
-                filterMode === 'unread'
-                  ? 'bg-white/10 text-white shadow-sm'
-                  : 'text-[#8E8E93] hover:text-white'
-              }`}
-            >
-              <span>Непрочитанные</span>
-              {unreadCount > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-white"></span>
-              )}
-            </button>
+            {FOLDER_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onChangeFolder(tab.id)}
+                className={`flex-1 py-1.5 rounded-lg text-center transition font-medium flex items-center justify-center gap-1.5 ${
+                  activeFolder === tab.id
+                    ? 'bg-white/10 text-white shadow-sm'
+                    : 'text-[#8E8E93] hover:text-white'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.id === 'unread' && unreadCount > 0 && activeFolder !== 'archived' && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-white"></span>
+                )}
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Mobile Stream (100% width with top breathing room and bottom safe area) */}
+        {/* Mobile Stream */}
         <div className="flex-1 overflow-y-auto divide-y divide-white/[0.04] scrollbar-none w-full pt-2 pb-[max(1.5rem,env(safe-area-inset-bottom,1.5rem))]">
-          {filtered.length === 0 ? (
+          {conversations.length === 0 ? (
             <div className="py-20 text-center text-[#71717A] text-sm px-4 space-y-3">
               <div className="w-12 h-12 rounded-2xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center text-xl text-[#A1A1AA] mx-auto">
-                <i className="ph-bold ph-tray"></i>
+                <i className={activeFolder === 'archived' ? 'ph-bold ph-archive-box' : 'ph-bold ph-tray'}></i>
               </div>
               <div>
-                <p className="text-white text-sm font-medium">
-                  {searchQuery ? 'Ничего не найдено' : 'Почтовый ящик пуст'}
-                </p>
-                <p className="text-xs text-[#71717A] mt-1 max-w-xs mx-auto">
-                  {searchQuery ? 'Попробуйте изменить поисковый запрос' : 'Здесь будут появляться ваши диалоги и письма'}
-                </p>
+                <p className="text-white text-sm font-medium">{emptyStateCopy.title}</p>
+                <p className="text-xs text-[#71717A] mt-1 max-w-xs mx-auto">{emptyStateCopy.subtitle}</p>
               </div>
-              {!searchQuery && (
+              {emptyStateCopy.showCompose && (
                 <button
+                  type="button"
                   onClick={onOpenCompose}
                   className="px-4 py-2 rounded-xl bg-white text-black text-xs font-medium hover:bg-[#E5E5E7] transition inline-flex items-center gap-1.5"
                 >
@@ -158,7 +210,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
               )}
             </div>
           ) : (
-            filtered.map((conv) => {
+            conversations.map((conv) => {
               const isActive = conv.id === activeConversationId;
               const hasUnread = conv.unreadCount > 0;
 
@@ -188,7 +240,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
                     )}
                   </div>
 
-                  {/* Info (Full width) */}
+                  {/* Info */}
                   <div className="flex-1 min-w-0 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
                       <span
@@ -224,7 +276,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
   return (
     <aside className="w-full h-full flex flex-col bg-[#0F0F12] border-r border-white/[0.07] select-none min-w-0 overflow-hidden relative">
       {/* ================= FIXED-HEIGHT CROSSFADE HEADER ================= */}
-      <div className="h-[148px] w-[340px] flex-shrink-0 border-b border-white/[0.06] relative overflow-hidden">
+      <div className="h-[152px] w-[340px] flex-shrink-0 border-b border-white/[0.06] relative overflow-hidden">
         {/* Layer 1: Collapsed Icon Rail (68px wide) */}
         <div
           className={`absolute left-0 top-0 bottom-0 w-[68px] flex flex-col items-center justify-center gap-1.5 py-2.5 z-20 transition-all duration-200 ease-out ${
@@ -236,6 +288,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           {/* Expand toggle */}
           {onToggleCollapse && (
             <button
+              type="button"
               onClick={onToggleCollapse}
               className="w-9 h-9 rounded-lg flex items-center justify-center text-white hover:bg-white/10 transition-colors"
               title="Развернуть меню (Ctrl+B)"
@@ -246,36 +299,38 @@ export const ThreadList: React.FC<ThreadListProps> = ({
 
           {/* New message compose */}
           <button
+            type="button"
             onClick={onOpenCompose}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-white hover:bg-white/10 transition-colors"
-            title="Новое письмо"
+            title="Новое письмо (C)"
           >
             <i className="ph-bold ph-note-pencil text-base"></i>
           </button>
 
+          {/* Keyboard shortcuts */}
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-white hover:bg-white/10 transition-colors"
+            title="Горячие клавиши (?)"
+          >
+            <i className="ph-bold ph-keyboard text-base"></i>
+          </button>
+
           {/* Settings */}
           <button
+            type="button"
             onClick={onOpenSettings}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-[#8E8E93] hover:text-white hover:bg-white/10 transition-colors"
-            title="Настройки почты"
+            title="Настройки почты (,)"
           >
             <i className="ph-bold ph-gear-six text-base"></i>
           </button>
-
-          {/* Unread badge indicator */}
-          {unreadCount > 0 && (
-            <div
-              className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-white/10 text-white font-medium"
-              title={`${unreadCount} непрочитанных`}
-            >
-              {unreadCount}
-            </div>
-          )}
         </div>
 
         {/* Layer 2: Expanded Full Header (340px wide) */}
         <div
-          className={`absolute left-0 top-0 bottom-0 w-[340px] p-4 space-y-3 z-10 transition-all duration-200 ease-out ${
+          className={`absolute left-0 top-0 bottom-0 w-[340px] p-4 space-y-2.5 z-10 transition-all duration-200 ease-out ${
             isCollapsed
               ? 'opacity-0 pointer-events-none -translate-x-4'
               : 'opacity-100 pointer-events-auto translate-x-0'
@@ -285,33 +340,55 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <h1 className="text-base font-semibold text-white tracking-tight">Threads</h1>
-              {unreadCount > 0 && (
+              {unreadCount > 0 && activeFolder !== 'archived' && (
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/10 text-white font-medium">
                   {unreadCount} {unreadCount === 1 ? 'новое' : 'новых'}
                 </span>
               )}
+              {(activeFolder === 'human' || activeFolder === 'service') && (
+                <button
+                  type="button"
+                  onClick={() => onChangeFolder('all')}
+                  className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-white/10 text-white flex items-center gap-1 hover:bg-white/15 transition"
+                  title="Сбросить фильтр категории"
+                >
+                  <span>{activeFolder === 'human' ? 'Личные' : 'Сервисы'}</span>
+                  <i className="ph-bold ph-x text-[9px]"></i>
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-1 text-[#8E8E93]">
+            <div className="flex items-center gap-0.5 text-[#8E8E93]">
               <button
+                type="button"
                 onClick={onOpenCompose}
                 className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition"
-                title="Новое письмо"
+                title="Новое письмо (C)"
               >
                 <i className="ph-bold ph-note-pencil text-base"></i>
               </button>
               <button
+                type="button"
+                onClick={onOpenShortcuts}
+                className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition"
+                title="Горячие клавиши (?)"
+              >
+                <i className="ph-bold ph-keyboard text-base"></i>
+              </button>
+              <button
+                type="button"
                 onClick={onOpenSettings}
                 className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition"
-                title="Настройки почты"
+                title="Настройки почты (,)"
               >
                 <i className="ph-bold ph-gear-six text-base"></i>
               </button>
               {onToggleCollapse && (
                 <button
+                  type="button"
                   onClick={onToggleCollapse}
                   className="p-1.5 rounded-lg hover:text-white hover:bg-white/5 transition ml-0.5"
-                  title="Свернуть меню (только иконки, Ctrl+B)"
+                  title="Свернуть меню (Ctrl+B)"
                 >
                   <i className="ph-bold ph-sidebar-simple text-base"></i>
                 </button>
@@ -323,70 +400,68 @@ export const ThreadList: React.FC<ThreadListProps> = ({
           <div className="relative">
             <i className="ph-bold ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-xs text-[#71717A]"></i>
             <input
+              ref={searchInputRef}
               type="text"
               placeholder="Поиск диалогов..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full bg-[#16161A] text-xs text-white placeholder-[#71717A] rounded-xl pl-8 pr-7 py-2 border border-white/[0.06] focus:border-white/20 focus:outline-none transition"
+              onChange={(e) => onSearchChange(e.target.value)}
+              className="w-full bg-[#16161A] text-xs text-white placeholder-[#71717A] rounded-xl pl-8 pr-8 py-2 border border-white/[0.06] focus:border-white/20 focus:outline-none transition"
             />
-            {searchQuery && (
+            {searchQuery ? (
               <button
-                onClick={() => setSearchQuery('')}
+                type="button"
+                onClick={() => onSearchChange('')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-[#71717A] hover:text-white"
               >
                 <i className="ph-bold ph-x"></i>
               </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08] text-[10px] font-mono text-[#71717A]">
+                /
+              </kbd>
             )}
           </div>
 
-          {/* Row 3: Filter Tabs */}
+          {/* Row 3: Folder Tabs */}
           <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#16161A] border border-white/[0.04] text-xs">
-            <button
-              onClick={() => setFilterMode('all')}
-              className={`flex-1 py-1 rounded-md text-center transition font-medium ${
-                filterMode === 'all'
-                  ? 'bg-white/10 text-white shadow-sm'
-                  : 'text-[#8E8E93] hover:text-white'
-              }`}
-            >
-              Все
-            </button>
-            <button
-              onClick={() => setFilterMode('unread')}
-              className={`flex-1 py-1 rounded-md text-center transition font-medium flex items-center justify-center gap-1.5 ${
-                filterMode === 'unread'
-                  ? 'bg-white/10 text-white shadow-sm'
-                  : 'text-[#8E8E93] hover:text-white'
-              }`}
-            >
-              <span>Непрочитанные</span>
-              {unreadCount > 0 && (
-                <span className="w-1.5 h-1.5 rounded-full bg-white"></span>
-              )}
-            </button>
+            {FOLDER_TABS.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onChangeFolder(tab.id)}
+                title={`${tab.label} (клавиша ${tab.shortcut})`}
+                className={`flex-1 py-1 rounded-md text-center transition font-medium flex items-center justify-center gap-1.5 ${
+                  activeFolder === tab.id
+                    ? 'bg-white/10 text-white shadow-sm'
+                    : 'text-[#8E8E93] hover:text-white'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.id === 'unread' && unreadCount > 0 && activeFolder !== 'archived' && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-white"></span>
+                )}
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
-      {/* ================= DIALOGUE STREAM (STABLE 340px LAYOUT WITH BREATHING ROOM) ================= */}
+      {/* ================= DIALOGUE STREAM ================= */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden divide-y divide-white/[0.03] scrollbar-none w-[340px] pt-2">
-        {filtered.length === 0 ? (
+        {conversations.length === 0 ? (
           <div className="py-16 text-center text-[#71717A] text-xs px-4 w-[340px] space-y-2.5">
             {!isCollapsed && (
               <>
                 <div className="w-10 h-10 rounded-xl bg-white/[0.04] border border-white/[0.06] flex items-center justify-center text-lg text-[#A1A1AA] mx-auto">
-                  <i className="ph-bold ph-tray"></i>
+                  <i className={activeFolder === 'archived' ? 'ph-bold ph-archive-box' : 'ph-bold ph-tray'}></i>
                 </div>
                 <div>
-                  <div className="text-white font-medium text-xs">
-                    {searchQuery ? 'Ничего не найдено' : 'Почтовый ящик пуст'}
-                  </div>
-                  <div className="text-[11px] text-[#71717A] mt-0.5">
-                    {searchQuery ? 'Попробуйте другой запрос' : 'Нет активных переписок'}
-                  </div>
+                  <div className="text-white font-medium text-xs">{emptyStateCopy.title}</div>
+                  <div className="text-[11px] text-[#71717A] mt-0.5">{emptyStateCopy.subtitle}</div>
                 </div>
-                {!searchQuery && (
+                {emptyStateCopy.showCompose && (
                   <button
+                    type="button"
                     onClick={onOpenCompose}
                     className="px-3.5 py-1.5 rounded-lg bg-white text-black text-xs font-medium hover:bg-[#E5E5E7] transition inline-flex items-center gap-1.5 mt-1"
                   >
@@ -398,7 +473,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
             )}
           </div>
         ) : (
-          filtered.map((conv) => {
+          conversations.map((conv) => {
             const isActive = conv.id === activeConversationId;
             const hasUnread = conv.unreadCount > 0;
 
@@ -415,7 +490,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
                   <div className="absolute left-0 top-2 bottom-2 w-[3px] bg-white rounded-r"></div>
                 )}
 
-                {/* Left 68px Fixed Avatar Slot: mathematically centered at x=14px, NEVER MOVES */}
+                {/* Left 68px Fixed Avatar Slot */}
                 <div className="w-[68px] h-full flex items-center justify-center flex-shrink-0 relative">
                   <div className="relative flex-shrink-0 transition-transform duration-200 group-hover:scale-[1.04]">
                     {conv.contact.avatarUrl ? (
@@ -447,7 +522,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
                   </div>
                 </div>
 
-                {/* Right Text Block (from 68px to 340px) - Smooth fade & slide without line wrapping */}
+                {/* Right Text Block */}
                 <div
                   className={`flex-1 min-w-0 pr-4 space-y-0.5 transition-all duration-200 ease-out ${
                     isCollapsed
@@ -501,4 +576,4 @@ export const ThreadList: React.FC<ThreadListProps> = ({
       </div>
     </aside>
   );
-};
+});

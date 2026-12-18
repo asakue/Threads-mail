@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 
 interface ComposeModalProps {
   isOpen: boolean;
@@ -17,12 +17,29 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
   const [attachedName, setAttachedName] = useState<string | null>(null);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recipientInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      const frame = requestAnimationFrame(() => {
+        recipientInputRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
+  const clearAttachment = () => {
+    setAttachedName(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!recipient.trim() || !recipient.includes('@')) {
+    if (!recipient.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.trim())) {
       setError('Укажите корректный email получателя');
       return;
     }
@@ -38,18 +55,26 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
     setRecipient('');
     setSubject('');
     setBody('');
-    setAttachedName(null);
+    clearAttachment();
     setError('');
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 select-none"
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="bg-[#121216] border border-white/[0.08] rounded-2xl w-full max-w-lg p-5 md:p-6 shadow-2xl space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
           <h2 className="text-base font-semibold text-white tracking-tight">Новое письмо</h2>
           <button
+            type="button"
             onClick={onClose}
             className="text-[#71717A] hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
           >
@@ -69,6 +94,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
               Кому (Email)
             </label>
             <input
+              ref={recipientInputRef}
               type="email"
               value={recipient}
               onChange={(e) => setRecipient(e.target.value)}
@@ -130,7 +156,7 @@ export const ComposeModal: React.FC<ComposeModalProps> = ({
                   <span className="truncate max-w-[150px]">{attachedName}</span>
                   <button
                     type="button"
-                    onClick={() => setAttachedName(null)}
+                    onClick={clearAttachment}
                     className="hover:text-red-400"
                   >
                     <i className="ph-bold ph-x text-xs"></i>

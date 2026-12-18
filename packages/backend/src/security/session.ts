@@ -8,6 +8,7 @@ export interface SessionInfo {
 
 export class SessionManager {
   private static readonly TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+  private static readonly MAX_ACTIVE_SESSIONS = 1000;
   private static readonly DEV_DEFAULT_TOKEN = 'threads-dev-session-token-2026';
   private sessions: Map<string, SessionInfo> = new Map();
 
@@ -34,13 +35,19 @@ export class SessionManager {
    * Issues a new secure random session token.
    */
   public issueSessionToken(): string {
+    this.cleanupExpired();
+    while (this.sessions.size >= SessionManager.MAX_ACTIVE_SESSIONS) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (!oldestKey) break;
+      if (oldestKey === SessionManager.DEV_DEFAULT_TOKEN && this.sessions.size === 1) break;
+      this.sessions.delete(oldestKey);
+    }
     const token = crypto.randomBytes(32).toString('hex');
     this.sessions.set(token, {
       token,
       createdAt: Date.now(),
       lastUsedAt: Date.now(),
     });
-    this.cleanupExpired();
     return token;
   }
 

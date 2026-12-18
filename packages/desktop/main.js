@@ -67,7 +67,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       devTools: false,
     },
     titleBarStyle: 'hidden',
@@ -90,7 +90,7 @@ function createWindow() {
   } else if (fs.existsSync(monorepoDist)) {
     mainWindow.loadFile(monorepoDist);
   } else {
-    mainWindow.loadURL('http://localhost:5173');
+    mainWindow.loadURL('http://localhost:3000');
   }
 
   // Open external links in user's default browser

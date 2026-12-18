@@ -1,7 +1,12 @@
-name: Build and Release Android APK
+name: Build and Release Native Apps (Android APK & Windows EXE)
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'GitHub Release tag to upload assets to (e.g. v1.1.0)'
+        required: false
+        default: 'v1.1.0'
   push:
     tags:
       - 'v*'
@@ -10,6 +15,7 @@ on:
 
 jobs:
   build-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -18,11 +24,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="v1.1.0"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: Setup Java JDK
         uses: actions/setup-java@v5
@@ -36,7 +58,12 @@ jobs:
           yes | sdkmanager --licenses || true
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
       - name: Build web client
         run: npm run build --workspace=@vibery/client
@@ -57,17 +84,87 @@ jobs:
       - name: Rename and Prepare APK
         run: |
           mkdir -p artifacts
-          cp packages/client/android/app/build/outputs/apk/debug/app-debug.apk artifacts/Threads-1.0.0.apk
+          cp packages/client/android/app/build/outputs/apk/debug/app-debug.apk "artifacts/Threads-${{ steps.meta.outputs.version }}.apk"
           ls -lh artifacts/
 
-      - name: Upload APK to Artifacts
+      - name: Upload APK to Workflow Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Threads-1.0.0.apk
-          path: artifacts/Threads-1.0.0.apk
+          name: Threads-${{ steps.meta.outputs.version }}.apk
+          path: artifacts/Threads-${{ steps.meta.outputs.version }}.apk
 
       - name: Upload APK to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload v1.0.0 artifacts/Threads-1.0.0.apk --clobber || echo "Uploaded to release"
+          TAG="${{ steps.meta.outputs.tag }}"
+          FILE="artifacts/Threads-${{ steps.meta.outputs.version }}.apk"
+          gh release create "$TAG" --title "Threads $TAG" --generate-notes 2>/dev/null || true
+          gh release upload "$TAG" "$FILE" --clobber
+
+  build-desktop-windows:
+    name: Build Windows Desktop (Electron)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="v1.1.0"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build shared, backend, and client
+        run: npm run build
+
+      - name: Install desktop dependencies & package Windows EXE
+        working-directory: packages/desktop
+        run: |
+          npm install
+          npm run build:exe
+
+      - name: Upload Windows EXE to Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Threads-Windows-${{ steps.meta.outputs.tag }}
+          path: packages/desktop/release/*.exe
+
+      - name: Upload Windows EXE to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          shopt -s nullglob
+          FILES=(packages/desktop/release/*.exe)
+          if [ ${#FILES[@]} -gt 0 ]; then
+            gh release create "$TAG" --title "Threads $TAG" --generate-notes 2>/dev/null || true
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          fi

@@ -45,9 +45,9 @@ export class TokenVault {
     const id = `sec_${provider}_${crypto.createHash('sha256').update(cleanEmail).digest('hex').slice(0, 16)}`;
     const record: StoredCredential = {
       id,
-      userId,
+      userId: cleanUserId,
       provider,
-      accountEmail,
+      accountEmail: cleanEmail,
       encryptedToken: encrypted,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -81,9 +81,10 @@ export class TokenVault {
    * Retrieves all registered accounts for a user (without exposing raw secrets)
    */
   public listAccountsForUser(userId: string): Array<Omit<StoredCredential, 'encryptedToken'>> {
+    const cleanUserId = userId.trim();
     const results: Array<Omit<StoredCredential, 'encryptedToken'>> = [];
     for (const record of this.vaultStore.values()) {
-      if (record.userId === userId) {
+      if (record.userId === cleanUserId) {
         const { encryptedToken, ...safeMeta } = record;
         results.push(safeMeta);
       }
@@ -97,6 +98,21 @@ export class TokenVault {
   public revokeToken(id: string): boolean {
     return this.vaultStore.delete(id);
   }
+
+  /**
+   * Revokes all stored credentials associated with a disconnected email account
+   */
+  public revokeByEmail(accountEmail: string): number {
+    const cleanEmail = accountEmail.trim().toLowerCase();
+    let removed = 0;
+    for (const [id, record] of this.vaultStore.entries()) {
+      if (record.accountEmail === cleanEmail) {
+        this.vaultStore.delete(id);
+        removed++;
+      }
+    }
+    return removed;
+  }
 }
 
-export const tokenVault = new TokenVault(process.env.MASTER_KEY_HEX);
+export const tokenVault = new TokenVault();

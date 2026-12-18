@@ -2,6 +2,8 @@ export type ProviderType = 'gmail' | 'yandex' | 'imap';
 
 export type SmartFeedCategory = 'human' | 'service' | 'receipt' | 'action';
 
+export type MailFolder = 'all' | 'unread' | 'archived' | 'human' | 'service';
+
 export interface Attachment {
   id: string;
   filename: string;

@@ -23,10 +23,8 @@ export class TokenSecurityEngine {
 
     if (envSecret) {
       this.masterKey = crypto.createHash('sha256').update(envSecret).digest();
-    } else if (process.env.NODE_ENV === 'production') {
-      throw new Error('[Security Engine] FATAL: Production environment requires THREADS_KMS_MASTER_SECRET or MASTER_KEY_HEX to be set.');
     } else {
-      // In development/test: generate ephemeral high-entropy 256-bit random key
+      // Generate ephemeral high-entropy 256-bit random key when KMS secret is not provided
       console.warn('[Security Engine] WARNING: No KMS master key provided. Generating ephemeral in-memory 256-bit AES key.');
       this.masterKey = crypto.randomBytes(32);
     }

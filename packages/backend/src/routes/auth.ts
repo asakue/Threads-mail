@@ -16,7 +16,14 @@ export const authRoutes: FastifyPluginAsync = async (server) => {
   };
 
   // Issue or retrieve active session token for the client UI
-  server.get('/api/auth/session', async () => {
+  server.get('/api/auth/session', {
+    config: {
+      rateLimit: {
+        max: 30,
+        timeWindow: '1 minute',
+      },
+    },
+  }, async () => {
     const token = sessionManager.issueSessionToken();
     return {
       token,
@@ -30,23 +37,26 @@ export const authRoutes: FastifyPluginAsync = async (server) => {
     return { url, state };
   });
 
-  // Google OAuth2 code exchange callback with CSRF state verification
+  // Google OAuth2 code exchange callback with mandatory CSRF state verification
   server.post('/api/auth/google/callback', authRateLimit, async (request, reply) => {
-    const body = request.body as { code?: string; state?: string; userId?: string };
-    if (!body || !body.code) {
+    const body = request.body as { code?: string; state?: string; userId?: string; email?: string };
+    if (!body || !body.code || typeof body.code !== 'string') {
       return reply.code(400).send({ error: 'Authorization code is required' });
     }
 
-    // CSRF verification: check OAuth state parameter
-    if (body.state && !gmailGateway.verifyState(body.state)) {
-      server.log.warn(`[OAuth CSRF] Invalid or expired OAuth state parameter received`);
-      return reply.code(400).send({ error: 'Invalid or expired OAuth state parameter (potential CSRF)' });
+    // Mandatory CSRF verification: OAuth state parameter must be present and valid
+    if (!body.state || typeof body.state !== 'string' || !gmailGateway.verifyState(body.state)) {
+      server.log.warn('[OAuth CSRF] Missing, invalid, or expired OAuth state parameter');
+      return reply.code(400).send({ error: 'Invalid or expired OAuth state parameter' });
     }
 
     try {
       const tokens = await gmailGateway.exchangeCode(body.code);
-      const userId = body.userId || 'default-user';
-      const accountEmail = 'alex.dev@gmail.com'; // Derived from userinfo in production
+      const userId = (typeof body.userId === 'string' && body.userId.trim()) ? body.userId.trim() : 'default-user';
+      const rawEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const accountEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)
+        ? rawEmail
+        : 'gmail-user@threads.local';
 
       // Store refresh token securely in AES-256-GCM TokenVault
       tokenVault.storeToken(userId, 'gmail', accountEmail, tokens.refreshToken);
@@ -69,26 +79,31 @@ export const authRoutes: FastifyPluginAsync = async (server) => {
         expiresIn: tokens.expiresInSeconds,
       };
     } catch (err: any) {
-      server.log.error(err);
-      return reply.code(500).send({ error: 'Token exchange failed', details: err.message });
+      server.log.error(err, '[OAuth] Token exchange failed');
+      return reply.code(500).send({ error: 'Token exchange failed' });
     }
   });
 
   // Connect Yandex account via App Password or OAuth
   server.post('/api/auth/yandex/connect', authRateLimit, async (request, reply) => {
     const body = request.body as { email?: string; appPassword?: string; userId?: string };
-    if (!body || !body.email || !body.appPassword) {
+    if (!body || typeof body.email !== 'string' || typeof body.appPassword !== 'string' || !body.email.trim() || !body.appPassword.trim()) {
       return reply.code(400).send({ error: 'Email and App Password are required' });
     }
 
-    const userId = body.userId || 'default-user';
+    const cleanEmail = body.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return reply.code(400).send({ error: 'Valid email address is required' });
+    }
+
+    const userId = (typeof body.userId === 'string' && body.userId.trim()) ? body.userId.trim() : 'default-user';
 
     // Store in TokenVault with AEAD
-    tokenVault.storeToken(userId, 'yandex', body.email, body.appPassword);
+    tokenVault.storeToken(userId, 'yandex', cleanEmail, body.appPassword);
 
     emailStore.addAccount({
       id: `acc-yandex-${Date.now()}`,
-      email: body.email,
+      email: cleanEmail,
       provider: 'yandex',
       isConnected: true,
       status: 'synced',
@@ -99,14 +114,14 @@ export const authRoutes: FastifyPluginAsync = async (server) => {
 
     // Activate IMAP IDLE listener
     yandexGateway.startIdleListener({
-      email: body.email,
+      email: cleanEmail,
       appPassword: body.appPassword,
     });
 
     return {
       success: true,
       provider: 'yandex',
-      accountEmail: body.email,
+      accountEmail: cleanEmail,
       idleActive: true,
     };
   });

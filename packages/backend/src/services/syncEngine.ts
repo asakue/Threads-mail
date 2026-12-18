@@ -1,4 +1,5 @@
-import { Message, Conversation, Contact, ProviderType } from '@vibery/shared';
+import crypto from 'node:crypto';
+import { Message, Conversation, Contact, ProviderType, classifySmartCategory } from '@vibery/shared';
 import { emailStore } from './store.js';
 import { realtimeHub } from './realtimeHub.js';
 import { telemetry } from '../analytics/telemetry.js';
@@ -33,10 +34,12 @@ export class SyncEngine {
     );
 
     let conversation: Conversation;
+    const detectedCategory = classifySmartCategory(contactEmail, message.subject || '', message.cleanBody || '');
 
     if (!existing) {
-      // Create new contact & conversation
-      const contactId = `cnt_${Date.now()}`;
+      // Create new contact & conversation with collision-resistant IDs
+      const suffix = crypto.randomBytes(4).toString('hex');
+      const contactId = `cnt_${Date.now()}_${suffix}`;
       const newContact: Contact = {
         id: contactId,
         displayName: message.isOutgoing ? message.recipients[0] : (message.sender.name || contactEmail),
@@ -49,13 +52,13 @@ export class SyncEngine {
             provider: message.provider,
           },
         ],
-        isService: false,
-        category: 'human',
+        isService: detectedCategory === 'service',
+        category: detectedCategory,
         totalMessagesExchanged: 1,
         firstContactDate: new Date().toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }),
       };
 
-      const newConvId = `conv_${Date.now()}`;
+      const newConvId = `conv_${Date.now()}_${suffix}`;
       conversation = {
         id: newConvId,
         contactId,
@@ -65,7 +68,7 @@ export class SyncEngine {
         lastMessageTimestamp: message.timestamp,
         unreadCount: message.isOutgoing ? 0 : 1,
         isArchived: false,
-        category: 'human',
+        category: detectedCategory,
         providerBadge: message.provider === 'yandex' ? 'yandex' : 'gmail',
         totalMessages: 1,
       };
@@ -144,7 +147,8 @@ export class SyncEngine {
   public ingestInitialAccountSync(account: { id: string; email: string; provider: string }): Conversation {
     const providerLabel = account.provider === 'gmail' ? 'Google Workspace' : account.provider === 'yandex' ? 'Яндекс 360' : 'IMAP/SMTP';
     const contactEmail = `system@threads.local`;
-    const contactId = `cnt_system_${Date.now()}`;
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const contactId = `cnt_system_${Date.now()}_${suffix}`;
     const newContact: Contact = {
       id: contactId,
       displayName: `Служба доставки ${providerLabel}`,
@@ -156,7 +160,7 @@ export class SyncEngine {
       firstContactDate: new Date().toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }),
     };
 
-    const convId = `conv_${Date.now()}`;
+    const convId = `conv_${Date.now()}_${suffix}`;
     const timestamp = Date.now();
     const cleanBody = `Почтовый ящик ${account.email} успешно подключен к клиенту Threads.
 
@@ -181,9 +185,9 @@ export class SyncEngine {
     };
 
     const message: Message = {
-      id: `msg_sync_${Date.now()}`,
+      id: `msg_sync_${Date.now()}_${suffix}`,
       conversationId: convId,
-      providerMessageId: `<welcome-${Date.now()}@threads.local>`,
+      providerMessageId: `<welcome-${Date.now()}-${suffix}@threads.local>`,
       provider: account.provider as any,
       sender: { name: `Служба доставки ${providerLabel}`, email: contactEmail },
       recipients: [account.email],

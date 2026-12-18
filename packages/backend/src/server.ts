@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -13,7 +16,12 @@ import { realtimeRoutes } from './routes/realtime.js';
 import { syncRoutes } from './routes/sync.js';
 import { outboxRoutes } from './routes/outbox.js';
 import { syncEngine } from './services/syncEngine.js';
-import { verifyImapCredentials } from './gateways/yandex.js';
+import { tokenVault } from './security/tokenVault.js';
+import { verifyImapCredentials, validateImapTarget, yandexGateway } from './gateways/yandex.js';
+
+const EMAIL_VALIDATION_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_MESSAGE_BODY_LENGTH = 50_000;
+const MAX_SUBJECT_LENGTH = 500;
 
 export async function buildServer() {
   const server = Fastify({
@@ -22,23 +30,36 @@ export async function buildServer() {
     },
   });
 
-  // 1. Security Headers with Content-Security-Policy (CSP)
+  // 1. Security Headers with Content-Security-Policy (CSP) compatible with preview iframe & external icon/font CDNs
   await server.register(helmet, {
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'", "'unsafe-inline'"], // Allow UI component inline styles
+        scriptSrc: ["'self'", "'unsafe-inline'", 'https://unpkg.com'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://unpkg.com'],
+        fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com', 'https://unpkg.com'],
         imgSrc: ["'self'", 'data:', 'https:'],
-        connectSrc: ["'self'", 'http://localhost:3001', 'http://127.0.0.1:3001', 'http://localhost:5173', 'http://127.0.0.1:5173'],
-        frameAncestors: ["'none'"], // Anti-clickjacking (CWE-1021)
+        connectSrc: [
+          "'self'",
+          'https:',
+          'http://localhost:3000',
+          'http://127.0.0.1:3000',
+          'http://localhost:3001',
+          'http://127.0.0.1:3001',
+          'http://localhost:5173',
+          'http://127.0.0.1:5173',
+        ],
+        frameAncestors: ['*'],
         objectSrc: ["'none'"],
       },
     },
+    frameguard: false,
     crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
   });
 
-  // 2. Strict CORS Allowlist (CWE-942 prevention) with support for Electron file:// and local clients
+  // 2. Strict CORS Allowlist (CWE-942 prevention) with support for Electron file://, AI Studio preview, and local clients
   const ALLOWED_ORIGINS = new Set([
     'http://localhost:5173',
     'http://127.0.0.1:5173',
@@ -62,7 +83,9 @@ export async function buildServer() {
         origin.startsWith('threads://') ||
         origin.startsWith('app://') ||
         origin.startsWith('http://localhost') ||
-        origin.startsWith('http://127.0.0.1')
+        origin.startsWith('http://127.0.0.1') ||
+        /^https:\/\/[a-z0-9.-]+\.run\.app$/i.test(origin) ||
+        (process.env.APP_URL && origin === process.env.APP_URL)
       ) {
         return cb(null, true);
       }
@@ -138,8 +161,9 @@ export async function buildServer() {
   // Get conversations feed
   server.get('/api/conversations', async (request) => {
     const query = request.query as { category?: string; archived?: string };
-    const includeArchived = query.archived === 'true';
-    const conversations = emailStore.getConversations(query.category, includeArchived);
+    const archivedMode: boolean | 'only' =
+      query.archived === 'only' ? 'only' : query.archived === 'true';
+    const conversations = emailStore.getConversations(query.category, archivedMode);
     return {
       conversations,
       totalCount: conversations.length,
@@ -154,11 +178,17 @@ export async function buildServer() {
       body: string;
       recipientName?: string;
     };
-    if (!body || !body.recipient || !body.recipient.trim()) {
-      return reply.code(400).send({ error: 'Recipient email is required' });
+    if (!body || typeof body.recipient !== 'string' || !EMAIL_VALIDATION_REGEX.test(body.recipient.trim())) {
+      return reply.code(400).send({ error: 'Valid recipient email is required' });
     }
-    if (!body.body || !body.body.trim()) {
+    if (typeof body.body !== 'string' || !body.body.trim()) {
       return reply.code(400).send({ error: 'Message body is required' });
+    }
+    if (body.body.length > MAX_MESSAGE_BODY_LENGTH) {
+      return reply.code(413).send({ error: 'Message body exceeds maximum length' });
+    }
+    if (body.subject && body.subject.length > MAX_SUBJECT_LENGTH) {
+      return reply.code(400).send({ error: 'Subject exceeds maximum length' });
     }
 
     const start = Date.now();
@@ -230,8 +260,11 @@ export async function buildServer() {
   server.post('/api/conversations/:id/messages', async (request, reply) => {
     const { id } = request.params as { id: string };
     const body = request.body as { text: string };
-    if (!body || !body.text || !body.text.trim()) {
+    if (!body || typeof body.text !== 'string' || !body.text.trim()) {
       return reply.code(400).send({ error: 'Message text is required' });
+    }
+    if (body.text.length > MAX_MESSAGE_BODY_LENGTH) {
+      return reply.code(413).send({ error: 'Message text exceeds maximum length' });
     }
 
     const start = Date.now();
@@ -278,8 +311,12 @@ export async function buildServer() {
   // Action: Toggle archive
   server.post('/api/conversations/:id/archive', async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (!emailStore.getConversationById(id)) {
+      return reply.code(404).send({ error: 'Conversation not found' });
+    }
     const start = Date.now();
     const isArchived = emailStore.toggleArchive(id);
+    const activeEmail = emailStore.getAccounts()[0]?.email || 'anonymous';
 
     realtimeHub.broadcast('conversation_archived', {
       conversationId: id,
@@ -289,7 +326,7 @@ export async function buildServer() {
     telemetry.track({
       eventName: 'chat_swipe_action',
       timestamp: Date.now(),
-      anonymizedUserId: telemetry.anonymizeIdentity('alex.dev@gmail.com'),
+      anonymizedUserId: telemetry.anonymizeIdentity(activeEmail),
       durationMs: Date.now() - start,
       metadata: { action: isArchived ? 'archive' : 'unarchive' },
     });
@@ -302,10 +339,14 @@ export async function buildServer() {
   });
 
   // Action: Mark as read
-  server.post('/api/conversations/:id/read', async (request) => {
+  server.post('/api/conversations/:id/read', async (request, reply) => {
     const { id } = request.params as { id: string };
+    if (!emailStore.getConversationById(id)) {
+      return reply.code(404).send({ error: 'Conversation not found' });
+    }
     const start = Date.now();
     emailStore.markAsRead(id);
+    const activeEmail = emailStore.getAccounts()[0]?.email || 'anonymous';
 
     realtimeHub.broadcast('conversation_read', {
       conversationId: id,
@@ -315,7 +356,7 @@ export async function buildServer() {
     telemetry.track({
       eventName: 'chat_swipe_action',
       timestamp: Date.now(),
-      anonymizedUserId: telemetry.anonymizeIdentity('alex.dev@gmail.com'),
+      anonymizedUserId: telemetry.anonymizeIdentity(activeEmail),
       durationMs: Date.now() - start,
       metadata: { action: 'read' },
     });
@@ -371,17 +412,17 @@ export async function buildServer() {
       imapHost?: string;
       imapPort?: number;
     };
-    if (!body || !body.email || !body.email.includes('@')) {
+    if (!body || typeof body.email !== 'string' || !EMAIL_VALIDATION_REGEX.test(body.email.trim())) {
       return reply.code(400).send({ error: 'Укажите корректный email адрес' });
     }
 
     const email = body.email.trim().toLowerCase();
     const provider = body.provider || (email.includes('yandex') ? 'yandex' : email.includes('gmail') ? 'gmail' : 'imap');
 
-    // If password provided for IMAP or Yandex, test verification
+    // If password provided for IMAP or Yandex, validate host/port against SSRF and test verification
     if (body.password && body.password.trim()) {
-      let host = body.imapHost;
-      const port = body.imapPort || 993;
+      let host = body.imapHost?.trim();
+      const port = typeof body.imapPort === 'number' ? body.imapPort : 993;
       if (!host) {
         if (provider === 'yandex' || email.includes('yandex')) {
           host = 'imap.yandex.ru';
@@ -392,7 +433,11 @@ export async function buildServer() {
         }
       }
       if (host) {
-        server.log.info(`[IMAP] Verifying credentials for ${email} on ${host}:${port}...`);
+        const targetCheck = validateImapTarget(host, port);
+        if (!targetCheck.valid) {
+          return reply.code(400).send({ error: targetCheck.error || 'Недопустимый IMAP сервер' });
+        }
+        server.log.info(`[IMAP] Verifying TLS credentials on ${host}:${port}...`);
         const check = await verifyImapCredentials(host, port, email, body.password.trim());
         if (!check.ok) {
           return reply.code(401).send({ error: check.error || 'Ошибка авторизации IMAP' });
@@ -424,13 +469,16 @@ export async function buildServer() {
     };
   });
 
-  // Disconnect mail account
+  // Disconnect mail account and securely purge credentials & active listeners
   server.delete('/api/accounts/:id', async (request, reply) => {
     const { id } = request.params as { id: string };
-    const deleted = emailStore.removeAccount(id);
-    if (!deleted) {
+    const existingAccount = emailStore.getAccountById(id);
+    if (!existingAccount) {
       return reply.code(404).send({ error: 'Account not found' });
     }
+    emailStore.removeAccount(id);
+    tokenVault.revokeByEmail(existingAccount.email);
+    yandexGateway.stopIdleListener(existingAccount.email);
     return { success: true, id };
   });
 
@@ -469,11 +517,78 @@ export async function buildServer() {
     return { recorded: true };
   });
 
+  // 6. Serve built frontend SPA static files for non-API routes
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const clientDistDir = path.resolve(currentDir, '../../client/dist');
+  const MIME_TYPES: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+  };
+
+  server.setNotFoundHandler(async (request, reply) => {
+    const rawUrl = request.raw.url || '/';
+    const urlPath = rawUrl.split('?')[0];
+
+    if (
+      urlPath.startsWith('/api/') ||
+      urlPath === '/api' ||
+      (request.method !== 'GET' && request.method !== 'HEAD')
+    ) {
+      return reply.code(404).send({ error: 'Not Found' });
+    }
+
+    if (!fs.existsSync(clientDistDir)) {
+      return reply.code(404).send({ error: 'Frontend build not found' });
+    }
+
+    let decodedPath = '/';
+    try {
+      decodedPath = decodeURIComponent(urlPath);
+    } catch {
+      return reply.code(400).send({ error: 'Invalid path' });
+    }
+
+    const relativePath = decodedPath.replace(/^\/+/, '') || 'index.html';
+    const candidatePath = path.resolve(clientDistDir, relativePath);
+
+    if (
+      (candidatePath === clientDistDir || candidatePath.startsWith(clientDistDir + path.sep)) &&
+      fs.existsSync(candidatePath) &&
+      fs.statSync(candidatePath).isFile()
+    ) {
+      const ext = path.extname(candidatePath).toLowerCase();
+      reply.type(MIME_TYPES[ext] || 'application/octet-stream');
+      return reply.send(fs.readFileSync(candidatePath));
+    }
+
+    const indexPath = path.join(clientDistDir, 'index.html');
+    if (fs.existsSync(indexPath)) {
+      reply.type('text/html; charset=utf-8');
+      return reply.send(fs.readFileSync(indexPath));
+    }
+
+    return reply.code(404).send({ error: 'Not Found' });
+  });
+
   return server;
 }
 
 export async function startServer() {
-  const port = Number(process.env.PORT) || 3001;
+  const port = Number(process.env.PORT) || 3000;
   const server = await buildServer();
   try {
     const address = await server.listen({ port, host: '0.0.0.0' });
